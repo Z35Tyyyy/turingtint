@@ -8,7 +8,7 @@ import gradio as gr
 
 from detector_models.hybrid import DEFAULT_MEMBERS, HybridDetector
 from detector_models.pretrained import download_model
-from turingtint.hybrid_spans import analyze_spans
+from turingtint.hybrid_spans import analyze_spans, signal_label
 
 MAX_CHARS = 20_000
 MIN_WORDS = 8
@@ -45,7 +45,7 @@ def highlight(text, segments):
     return pairs
 
 
-def analyze(text):
+def check(text):
     text = text or ""
     # Checked outside the GPU function, so rejected input uses no visitor quota.
     if len(text.split()) < MIN_WORDS:
@@ -54,7 +54,17 @@ def analyze(text):
         raise gr.Error(f"Use at most {MAX_CHARS:,} characters.")
     if "\x00" in text or any(0xD800 <= ord(c) <= 0xDFFF for c in text):
         raise gr.Error("The text contains characters that cannot be processed.")
-    document, spans = predict(text)
+    return predict(text)
+
+
+def detect(text: str) -> dict:
+    """JSON endpoint used by the TuringTint website."""
+    document, spans = check(text)
+    return {"label": signal_label(document), "document": document, "sentences": spans}
+
+
+def analyze(text):
+    document, spans = check(text)
     lines = [f"### Experimental index: {document['score_ai']:.2f}",
              "0 leans human and 1 leans AI. This is **not** the percentage of AI-written text.", ""]
     if document["disagreement"]:
@@ -79,7 +89,8 @@ with gr.Blocks(title="TuringTint") as demo:
     gr.Markdown("Each sentence is scored separately, and short sentences are unreliable. "
                 "Unmarked sentences were not scored. Your text is sent to this Hugging Face Space "
                 "for processing, and this app does not save it.")
-    button.click(analyze, passage, [summary, sentences], api_name="analyze")
+    button.click(analyze, passage, [summary, sentences], api_name="analyze", concurrency_id="detector")
+    gr.api(detect, api_name="detect", concurrency_id="detector")
 
 if __name__ == "__main__":
     demo.launch()
