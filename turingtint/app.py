@@ -201,7 +201,7 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
 
     @app.get("/api/workbench/status")
     def workbench_status():
-        return {"detector": {"available": hosted_detector.available if render_profile else (ROOT / ".cache/detector-models/mage/manifest.json").is_file()
+        return {"detector": {"available": render_profile or (ROOT / ".cache/detector-models/mage/manifest.json").is_file()
                                          and (ROOT / "outputs/experiments/tfidf-v1/baseline.joblib").is_file(),
                              "validated": False, "reason": detector_disabled if render_profile else AUTHORSHIP["reason"]}, "coaching": coach.status(),
                 "deployment": {"remote_access": public_host is not None or render_profile, "profile": "render" if render_profile else "local"}}

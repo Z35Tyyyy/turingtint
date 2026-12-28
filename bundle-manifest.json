@@ -23,8 +23,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 5790,
-      "sha256": "c50b383578714c6eb91cb1db2d1c3239bf4d27c8c977306ae976f52620fe5de0"
+      "bytes": 5845,
+      "sha256": "309caab017ccad35dc095f0cdfd999da94a9815ca089e76b95807ec99536bd7d"
     },
     {
       "path": "data/reference.sqlite",
@@ -53,8 +53,8 @@
     },
     {
       "path": "turingtint/app.py",
-      "bytes": 15904,
-      "sha256": "560fe29406826a9437725f80c9d83bd944f82d25039fa5861b54edaf4b4d9f89"
+      "bytes": 15873,
+      "sha256": "7db2431d05ce33ac2c4dfa9c6b0bf4a530c569a29d9e8aa607b3e608943c147c"
     },
     {
       "path": "turingtint/coach_profiles.py",
@@ -93,8 +93,8 @@
     },
     {
       "path": "turingtint/render_detector.py",
-      "bytes": 3816,
-      "sha256": "6da62cad4c6ee5e67c461f2e7649a1960c73916311c11bdc033cec92cac3fde6"
+      "bytes": 3724,
+      "sha256": "0442ffdc25fbb8c9b5bc8664a775a1174c7143f18227e04c014faf4823d05ca0"
     },
     {
       "path": "turingtint/render_server.py",

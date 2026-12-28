@@ -62,12 +62,13 @@ Stay on the free plan; this package provisions no paid model service.
 
 ## Hugging Face detector
 
-In the Render service's **Environment** settings, add `HF_TOKEN` as a secret value and
-redeploy. Use a **Read** token from https://huggingface.co/settings/tokens. Without it,
-the **Check AI signals** option stays hidden.
+The detector works without a token, but those calls share a small GPU allowance that can
+run out after a few checks. To raise the limit, add `HF_TOKEN` as a secret value in the
+Render service's **Environment** settings and redeploy. Use a **Read** token from
+https://huggingface.co/settings/tokens.
 
 `SPACE_API` in `turingtint/render_detector.py` sets the API address. All visitors share
-the daily GPU allowance of the token's account. If the allowance is used up or the Space
+one daily GPU allowance. If the allowance is used up or the Space
 is unavailable, source checks and Groq coaching continue. The Space source is on the
 `huggingface-space` branch.
 

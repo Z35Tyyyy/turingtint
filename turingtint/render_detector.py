@@ -22,13 +22,11 @@ class HostedDetector:
     def __init__(self):
         self._slots = threading.BoundedSemaphore(4)
 
-    @property
-    def available(self) -> bool:
-        return bool(os.getenv("HF_TOKEN", "").strip())
-
     def _request(self, text: str) -> str:
         import httpx
-        headers = {"Authorization": "Bearer " + os.getenv("HF_TOKEN", "").strip()}
+        # Optional: calls without a token work, but share a much smaller GPU allowance.
+        token = os.getenv("HF_TOKEN", "").strip()
+        headers = {"Authorization": "Bearer " + token} if token else {}
         deadline = time.monotonic() + DEADLINE_SECONDS
         with httpx.Client(timeout=httpx.Timeout(60, connect=10), headers=headers,
                           follow_redirects=False, trust_env=False) as client:
@@ -47,8 +45,6 @@ class HostedDetector:
         return chunks.decode("utf-8")
 
     def detect(self, text: str) -> dict:
-        if not self.available:
-            raise DetectorUnavailable("The detector is not configured on this server.")
         if len(text) > MAX_CHARS:
             raise DetectorUnavailable(f"AI signals support at most {MAX_CHARS:,} characters. Shorten the passage to include them.")
         if not self._slots.acquire(blocking=False):
@@ -77,7 +73,7 @@ class HostedDetector:
         except Exception:
             detail = None
         if isinstance(detail, str) and "quota" in f"{detail} {payload.get('title', '')}".lower():
-            raise DetectorUnavailable("The free daily GPU limit for AI signals is used up. Try again tomorrow.")
+            raise DetectorUnavailable("The free GPU limit for AI signals is used up. Try again later or tomorrow.")
         if isinstance(detail, str) and len(detail) <= 200:
             raise DetectorUnavailable(detail)
         raise DetectorUnavailable("The detector could not finish. Try a shorter passage or try again later.")
