@@ -1,10 +1,12 @@
 # TuringTint on Render Free
 
 This package runs independently of your laptop. It serves the website and
-source matching against twelve licensed public reference abstracts. The GPU
-detector and local writing model are unavailable on this small CPU service.
-Authorship scores remain unavailable; source overlap does not establish
-plagiarism. An optional Groq writing coach requires a separate free account and
+source matching against twelve licensed public reference abstracts. This small CPU
+service does not run the detector or the local writing model. When a visitor turns on
+**Check AI signals**, their browser sends the passage directly to the
+[TuringTint Hugging Face Space](https://huggingface.co/spaces/KeeKeee/turingtint).
+Its signals are experimental and their accuracy is unmeasured; source overlap does
+not establish plagiarism. An optional Groq writing coach requires a separate free account and
 each visitor's explicit choice to send their passage to Groq.
 
 ## Deploy step by step
@@ -27,8 +29,8 @@ each visitor's explicit choice to send their passage to Groq.
 5. Wait for the service to become **Live**, then open its assigned
    `https://...onrender.com` URL. The exact subdomain is assigned by Render.
    Open `/api/health` on the same hostname to check the JSON health response.
-6. Load a sample passage and run a source check. Model assessment should remain
-   unavailable. No API key is needed for this base deployment.
+6. Load a sample passage and run a source check. Then turn on **Check AI signals**
+   and check again to see the model assessment. Neither step needs an API key.
 
 The build command is `pip install --no-cache-dir -r requirements.txt`; the start
 command is `python -m turingtint.render_server`. The entrypoint uses Render's
@@ -59,6 +61,14 @@ an exhausted quota produces an unavailable coach result while source matching
 continues. See [Groq rate limits](https://console.groq.com/docs/rate-limits).
 Stay on the free plan; this package provisions no paid model service.
 
+## Hugging Face detector
+
+`HOSTED_DETECTOR` in `turingtint/app.py` sets the Space address. The same value is
+added to the page's content-security policy, so changing it needs a redeploy. Each
+visitor uses their own free daily GPU allowance. The Space can sleep when unused, so
+the first check can take longer. If the Space is unavailable, source checks and Groq
+coaching continue. The Space source is on the `huggingface-space` branch.
+
 ## Hosting limits and data
 
 Render runs the app when your laptop is closed. Free instances sleep after
@@ -71,7 +81,7 @@ services or builds instead of purchasing additional usage. See
 The reference database ships with the code and is used read-only. Runtime
 filesystem changes are temporary on Render Free. Submitted passages are not
 saved by this application; they are sent to the Render server for processing,
-and to Groq only when the visitor explicitly selects and consents to that
+to Hugging Face only when the visitor turns on AI signals, and to Groq only when the visitor explicitly selects and consents to that
 coach. The hosting/API providers apply their own data policies.
 
 This deployment contains no model weights, training logs, private corpora, HF

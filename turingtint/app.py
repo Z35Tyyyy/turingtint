@@ -62,6 +62,11 @@ def public_hostname() -> str | None:
     return hostname
 
 
+# The visitor's browser calls this Space directly, so each visitor uses their own
+# free GPU quota and this server never forwards a passage.
+HOSTED_DETECTOR = "https://keekeee-turingtint.hf.space"
+
+
 class AnalyzeInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
@@ -89,8 +94,10 @@ class CoachInput(AnalyzeInput):
 class LocalRequestMiddleware:
     """Reject cross-origin browser calls and oversize bodies before parsing."""
 
-    def __init__(self, app):
+    def __init__(self, app, connect_src: str = "'self'"):
         self.app = app
+        self.policy = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+                       f"connect-src {connect_src}; object-src 'none'; frame-ancestors 'none'; base-uri 'self'").encode()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -143,7 +150,7 @@ class LocalRequestMiddleware:
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),
                     (b"cache-control", b"no-store"),
-                    (b"content-security-policy", b"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"),
+                    (b"content-security-policy", self.policy),
                 ]
             await send(message)
 
@@ -166,10 +173,10 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
         coach = writing_coach if writing_coach is not None else GroqWritingCoach()
     else:
         coach = writing_coach if writing_coach is not None else WritingCoach()
-    detector_disabled = "The detector is unavailable on this CPU deployment. Source matching and optional hosted coaching remain available."
+    detector_disabled = "This server does not run the detector. The website calls the separate Hugging Face detector when a visitor selects it."
     activity = ModelActivity(GPU_LOCK.locked)
     public_host = public_hostname()
-    app.add_middleware(LocalRequestMiddleware)
+    app.add_middleware(LocalRequestMiddleware, connect_src=f"'self' {HOSTED_DETECTOR}" if render_profile else "'self'")
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"] + ([public_host] if public_host else []))
 
     @app.exception_handler(RequestValidationError)
@@ -185,7 +192,7 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
         return {"status": "ok", "version": __version__, "mode": "hosted" if public_host or render_profile else "local", "authorship": AUTHORSHIP,
                 "limits": {"max_text_characters": MAX_TEXT_CHARS, "max_words": MAX_QUERY_TOKENS},
                 "privacy": ("Passages are sent to this server for processing. " if public_host or render_profile else "Analysis is local by default. ")
-                           + ("Explicitly selecting Groq coaching sends the passage to Groq. " if render_profile else "Selecting OpenAI sends the passage to its API for review. ")
+                           + ("Explicitly selecting AI signals sends the passage to Hugging Face. Explicitly selecting Groq coaching sends the passage to Groq. " if render_profile else "Selecting OpenAI sends the passage to its API for review. ")
                            + "The application does not save submitted paragraphs."}
 
     @app.get("/api/runtime")
@@ -197,7 +204,8 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
     def workbench_status():
         return {"detector": {"available": not render_profile and (ROOT / ".cache/detector-models/mage/manifest.json").is_file()
                                          and (ROOT / "outputs/experiments/tfidf-v1/baseline.joblib").is_file(),
-                             "validated": False, "reason": detector_disabled if render_profile else AUTHORSHIP["reason"]}, "coaching": coach.status(),
+                             "validated": False, "reason": detector_disabled if render_profile else AUTHORSHIP["reason"],
+                             "hosted_url": HOSTED_DETECTOR if render_profile else None}, "coaching": coach.status(),
                 "deployment": {"remote_access": public_host is not None or render_profile, "profile": "render" if render_profile else "local"}}
 
     @app.post("/api/workbench/analyze")

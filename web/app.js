@@ -46,6 +46,10 @@ function rawScore(value) {
 function validRange(value, text, field = 'text') { return value && Number.isInteger(value.start) && Number.isInteger(value.end) && value.start >= 0 && value.end > value.start && value.end <= text.length && typeof value[field] === 'string' && text.slice(value.start, value.end) === value[field]; }
 function textCounts(text) { return {characters: Array.from(text).length, words: text.trim() ? text.trim().split(/\s+/u).length : 0}; }
 function renderDeployment() { return capabilities?.deployment?.profile === 'render'; }
+function hostedDetector() {
+  const url = renderDeployment() ? capabilities.detector?.hosted_url : null;
+  return typeof url === 'string' && url.startsWith('https://') ? url : null;
+}
 function workBlocked() { return startingRun || Boolean(activeRun?.running) || runtime?.busy !== false; }
 function refreshControls() {
   const blocked = workBlocked();
@@ -56,6 +60,7 @@ function refreshControls() {
   $('source-example').disabled = blocked || !corpusAvailable || sourceExampleLoading;
   $('apply-revision').disabled = blocked || !selectedRevision;
   $('include-feedback').disabled = blocked;
+  $('include-detector').disabled = blocked;
   $('coach-provider').disabled = blocked || !$('include-feedback').checked;
   const task = activeRun?.running ? activeRun.stage : runtime?.task;
   let button = renderDeployment() ? 'Check writing' : 'Analyze writing ↗', status = renderDeployment() ? 'Server is ready for another request.' : 'Models are free. Ready for another request.';
@@ -198,9 +203,11 @@ function refreshPrivacy() {
   const feedback = $('include-feedback').checked;
   if (renderDeployment()) {
     const groq = feedback && $('coach-provider').value === 'groq';
-    $('feedback-mode').textContent = groq ? 'Source checks and optional Groq feedback' : 'Source checks only';
-    $('privacy-note').textContent = groq ? 'When you check writing, your full passage is sent to this server and onward to Groq for coaching.' : 'Your passage is sent to this server for source checks. Choose Groq and enable feedback to send it to Groq.';
-    $('privacy-badge').replaceChildren(node('i'), document.createTextNode(groq ? 'Groq coaching selected' : 'Processed on this server'));
+    const detector = Boolean(hostedDetector()) && $('include-detector').checked;
+    const external = [detector && 'Hugging Face for AI signals', groq && 'Groq for coaching'].filter(Boolean);
+    $('feedback-mode').textContent = ['Source checks', detector && 'AI signals', groq && 'Groq feedback'].filter(Boolean).join(' + ');
+    $('privacy-note').textContent = external.length ? `When you check writing, your full passage is sent to this server, and to ${external.join(' and ')}.` : 'Your passage is sent to this server for source checks. It goes to Hugging Face or Groq only if you select them.';
+    $('privacy-badge').replaceChildren(node('i'), document.createTextNode(external.length ? `Also sent to ${[detector && 'Hugging Face', groq && 'Groq'].filter(Boolean).join(' and ')}` : 'Processed on this server'));
     $('coach-availability').textContent = !feedback ? 'Feedback is off' : groq ? 'Sends your full passage to Groq' : 'Select Groq to enable external coaching';
     refreshControls(); return;
   }
@@ -236,6 +243,7 @@ function updateInput(options = {}) {
 passage.addEventListener('input', updateInput);
 $('coach-provider').addEventListener('change', () => { updateInput(); refreshPrivacy(); });
 $('include-feedback').addEventListener('change', () => { updateInput(); refreshPrivacy(); });
+$('include-detector').addEventListener('change', () => { updateInput(); refreshPrivacy(); });
 $('reset-comparison').addEventListener('click', () => { if (!workBlocked()) clearComparison(); });
 
 async function loadCapabilities() {
@@ -250,11 +258,13 @@ async function loadCapabilities() {
       if (capabilities.coaching?.groq?.available === true) {
         const option = node('option', 'Groq - sends passage to Groq'); option.value = 'groq'; $('coach-provider').append(option);
       }
-      $('detector-ready').textContent = 'Detector unavailable on this deployment';
-      document.querySelector('.block-legend').hidden = true; $('model-diagnostics').hidden = true;
-      $('detector-description').textContent = 'This deployment provides source checks. The detector models are not installed.';
-      $('experiment-note').textContent = 'Experimental. Detector assessment is unavailable on this deployment. Optional Groq writing suggestions can be wrong; review facts and citations.';
-      $('detector-method').textContent = 'Detector assessment is unavailable on this deployment. Source overlap and writing feedback do not establish authorship.';
+      const hosted = Boolean(hostedDetector());
+      $('detector-setting').hidden = !hosted;
+      $('detector-ready').textContent = hosted ? 'Runs on Hugging Face when selected' : 'Detector unavailable on this deployment';
+      document.querySelector('.block-legend').hidden = !hosted; $('model-diagnostics').hidden = !hosted;
+      $('detector-description').textContent = hosted ? 'Compare two pretrained models and inspect the sentences behind their signals.' : 'This deployment provides source checks. The detector models are not installed.';
+      $('experiment-note').textContent = hosted ? 'Experimental. Detector accuracy has not been measured, and signals do not prove authorship. Optional Groq writing suggestions can be wrong; review facts and citations.' : 'Experimental. Detector assessment is unavailable on this deployment. Optional Groq writing suggestions can be wrong; review facts and citations.';
+      $('detector-method').textContent = hosted ? 'Two pretrained models estimate how your writing resembles their training examples. Disagreement remains visible.' : 'Detector assessment is unavailable on this deployment. Source overlap and writing feedback do not establish authorship.';
     } else if (capabilities.coaching?.openai?.available === true) {
       const option = node('option', 'OpenAI · sends passage to OpenAI'); option.value = 'openai'; $('coach-provider').append(option);
     }
@@ -439,19 +449,67 @@ function renderSource(report, run) {
   });
 }
 
+const HOSTED_MODELS = {distilbert: 'DistilBERT', modernbert: 'ModernBERT'};
+const HOSTED_LABELS = {stronger: 'ai_leaning', weaker: 'human_leaning'};
+const HOSTED_MINIMUM_WORDS = 40;
+const HOSTED_SUMMARIES = {
+  stronger: 'Both models lean toward AI-written text. This experimental signal does not prove how the passage was written.',
+  weaker: 'Both models lean toward human-written text. This experimental signal does not prove how the passage was written.',
+  disagree: 'The two models disagree, so this result is inconclusive.',
+  uncertain: 'The models do not give a clear signal for this passage.',
+  unscored: 'At least one model read only the beginning of this passage, so there is no label for the whole passage. Review the sentence signals below.'
+};
+function hostedReport(data, run) {
+  // Convert the Space's result into the report format that renderWorkbench checks.
+  const counts = textCounts(run.text), supported = counts.words >= HOSTED_MINIMUM_WORDS, complete = data.document.coverage_complete === true;
+  const lean = score => score >= .65 ? 'ai_leaning' : score <= .35 ? 'human_leaning' : 'inconclusive';
+  const segments = data.sentences.segments.map(item => {
+    const scores = (item.scores || []).map(score => `${HOSTED_MODELS[score.model] || score.model} ${score.score_ai.toFixed(2)}`).join(', ');
+    return {start: item.start, end: item.end, text: run.text.slice(item.start, item.end), label: HOSTED_LABELS[item.label] || 'inconclusive', scored: item.label !== 'unscored',
+      reason: [item.reason, scores && `AI scores from 0 to 1: ${scores}.`, scores && item.low_context && 'This sentence is short, so its scores are unstable.'].filter(Boolean).join(' ')};
+  });
+  return {request_id: run.id, status: 'experimental', product_approved: false, validated: false, offset_encoding: data.sentences.offset_encoding, decision_policy: 'hosted_hybrid_v2',
+    assessment: {label: supported && HOSTED_LABELS[data.label] || 'inconclusive', summary: supported ? HOSTED_SUMMARIES[data.label] : 'This passage is too short for a passage label.'},
+    models: data.document.components.map(model => ({id: model.member, name: HOSTED_MODELS[model.member] || model.member, status: model.truncated ? 'truncated' : 'ok', label: supported && !model.truncated ? lean(model.score_ai) : 'inconclusive',
+      score_ai: model.score_ai, score_kind: model.score_kind, model_revision: model.model_revision, leaning_supported: supported && !model.truncated,
+      reason: `Read ${model.input_tokens.toLocaleString()} of ${model.original_tokens.toLocaleString()} tokens.`})),
+    segments, input: {characters: counts.characters, words: counts.words, analyzed_characters: segments.filter(item => item.scored).reduce((sum, item) => sum + textCounts(item.text).characters, 0),
+      context_lengths_supported: supported, minimum_context_words: HOSTED_MINIMUM_WORDS, truncated: !complete, coverage_complete: complete},
+    limitations: ['Detector accuracy has not been measured. A score is not the percentage of AI-written text.', 'The two models share training data, so their agreement is not independent evidence.', data.sentences.note]};
+}
+async function hostedDetect(run, signal) {
+  if (run.text.length > 20000) throw new Error('AI signals support at most 20,000 characters. Shorten the passage to include them.');
+  const endpoint = `${hostedDetector()}/gradio_api/call/detect`, options = {signal, credentials: 'omit', cache: 'no-store'};
+  let stream;
+  try {
+    const started = await fetch(endpoint, {...options, method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({data: [run.text]})});
+    if (!started.ok) throw new Error('Detector unavailable');
+    const response = await fetch(`${endpoint}/${encodeURIComponent((await started.json()).event_id)}`, options);
+    if (!response.ok) throw new Error('Detector unavailable');
+    stream = await response.text();
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    throw new Error('The Hugging Face detector is not responding. It may be starting; try again in a minute.');
+  }
+  const event = stream.split(/\r?\n\r?\n/).map(block => /^event: (complete|error)\r?\ndata: (.*)$/s.exec(block.trim())).find(Boolean);
+  if (event?.[1] === 'complete') return hostedReport(JSON.parse(event[2])[0], run);
+  let detail = null;
+  try { detail = JSON.parse(event[2])?.error; } catch (_) {}
+  throw new Error(typeof detail === 'string' && detail ? detail : 'The detector could not finish. The free daily GPU limit may be used up; try again later.');
+}
 async function component(run, name, path, timeoutMs, render, extra = {}) {
   if (!isCurrent(run)) return;
   if (name !== 'source') { run.stage = name === 'coaching' ? 'coaching' : 'detector'; invalidateRuntime(); }
   const controller = new AbortController(); run.controllers[name] = controller;
   const timeout = setTimeout(() => controller.abort(), timeoutMs); run.report.component_status[name] = 'running';
   try {
-    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: run.text, request_id: run.id, ...extra}), signal: controller.signal});
-    if (!response.ok) {
+    const response = typeof path === 'function' ? null : await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: run.text, request_id: run.id, ...extra}), signal: controller.signal});
+    if (response && !response.ok) {
       let detail = `${name} could not complete this request.`;
       try { const error = await response.json(); if (typeof error.detail === 'string') detail = error.detail; else if (Array.isArray(error.detail)) detail = error.detail.map(item => item.msg).filter(Boolean).join(' '); } catch (_) {}
       throw new Error(detail);
     }
-    const result = await response.json(); if (!isCurrent(run)) return;
+    const result = response ? await response.json() : await path(run, controller.signal); if (!isCurrent(run)) return;
     run.report[name] = result; render(result, run); run.report.component_status[name] = 'complete';
   } catch (error) {
     if (!isCurrent(run)) return;
@@ -484,10 +542,14 @@ $('analyze').addEventListener('click', async () => {
   refreshControls(); message('notice', ''); prepareResults(run);
   const source = component(run, 'source', '/api/analyze', 60000, renderSource);
   const modelsThenCoach = (async () => {
-    if (renderDeployment()) {
-      run.report.component_status.workbench = 'unavailable';
-      $('detector-status').textContent = 'Unavailable'; $('assessment-label').textContent = 'No detector assessment';
-      $('assessment-summary').textContent = 'Detector models are not installed on this deployment. Source matches and writing feedback do not establish authorship.';
+    if (hostedDetector() && $('include-detector').checked) {
+      $('assessment-summary').textContent = 'The detector is running on Hugging Face. The first check can take up to a minute.';
+      await component(run, 'workbench', hostedDetect, 90000, renderWorkbench);
+    } else if (renderDeployment()) {
+      const hosted = Boolean(hostedDetector());
+      run.report.component_status.workbench = hosted ? 'skipped' : 'unavailable';
+      $('detector-status').textContent = hosted ? 'Not selected' : 'Unavailable'; $('assessment-label').textContent = 'No detector assessment';
+      $('assessment-summary').textContent = hosted ? 'Turn on “Check AI signals” above and check your writing again to see model signals.' : 'Detector models are not installed on this deployment. Source matches and writing feedback do not establish authorship.';
       $('block-count').textContent = 'No block signal available';
     } else await component(run, 'workbench', '/api/workbench/analyze', 120000, renderWorkbench);
     if (!isCurrent(run) || !includeFeedback) return;

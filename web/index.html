@@ -28,6 +28,7 @@
         <label for="passage" class="sr-only">Paste English academic or student writing, including multiple paragraphs</label>
         <textarea id="passage" maxlength="30000" placeholder="Paste your paragraph or essay excerpt here. Line breaks are preserved." spellcheck="false"></textarea>
         <div class="editor-meta"><span id="word-count">0 words · 0 characters</span><span>English academic &amp; student writing</span></div>
+        <div id="detector-setting" class="feedback-setting" hidden><label><input id="include-detector" type="checkbox"> Check AI signals</label><span>Sends your passage to Hugging Face</span></div>
         <div class="feedback-setting"><label><input id="include-feedback" type="checkbox" checked disabled> Include writing feedback</label><span id="feedback-mode">Detector, sources, and explained revisions</span></div>
         <div class="editor-settings"><label for="coach-provider">Revision coach</label><select id="coach-provider" disabled><option value="local">Local model</option></select><span id="coach-availability">Checking availability…</span></div>
         <div class="editor-actions"><p id="privacy-note"><span class="small-dot"></span>Your passage is sent to this server for model processing and source checks.</p><button id="analyze" class="primary-button" type="button" disabled>Analyze writing <span>↗</span></button></div>
