@@ -1,0 +1,5 @@
+# The Space installs Gradio (sdk_version in README.md) and spaces. Gradio 6.34.0 conflicts with this
+# transformers pin over huggingface-hub; 6.17.3 is compatible. ZeroGPU needs PyTorch 2.8.0 or later.
+torch==2.8.0
+transformers==4.56.2
+safetensors==0.8.0
