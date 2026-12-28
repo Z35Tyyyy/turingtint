@@ -47,8 +47,7 @@ function validRange(value, text, field = 'text') { return value && Number.isInte
 function textCounts(text) { return {characters: Array.from(text).length, words: text.trim() ? text.trim().split(/\s+/u).length : 0}; }
 function renderDeployment() { return capabilities?.deployment?.profile === 'render'; }
 function hostedDetector() {
-  const url = renderDeployment() ? capabilities.detector?.hosted_url : null;
-  return typeof url === 'string' && url.startsWith('https://') ? url : null;
+  return renderDeployment() && capabilities.detector?.available === true;
 }
 function workBlocked() { return startingRun || Boolean(activeRun?.running) || runtime?.busy !== false; }
 function refreshControls() {
@@ -203,7 +202,7 @@ function refreshPrivacy() {
   const feedback = $('include-feedback').checked;
   if (renderDeployment()) {
     const groq = feedback && $('coach-provider').value === 'groq';
-    const detector = Boolean(hostedDetector()) && $('include-detector').checked;
+    const detector = hostedDetector() && $('include-detector').checked;
     const external = [detector && 'Hugging Face for AI signals', groq && 'Groq for coaching'].filter(Boolean);
     $('feedback-mode').textContent = ['Source checks', detector && 'AI signals', groq && 'Groq feedback'].filter(Boolean).join(' + ');
     $('privacy-note').textContent = external.length ? `When you check writing, your full passage is sent to this server, and to ${external.join(' and ')}.` : 'Your passage is sent to this server for source checks. It goes to Hugging Face or Groq only if you select them.';
@@ -258,7 +257,7 @@ async function loadCapabilities() {
       if (capabilities.coaching?.groq?.available === true) {
         const option = node('option', 'Groq - sends passage to Groq'); option.value = 'groq'; $('coach-provider').append(option);
       }
-      const hosted = Boolean(hostedDetector());
+      const hosted = hostedDetector();
       $('detector-setting').hidden = !hosted;
       $('detector-ready').textContent = hosted ? 'Runs on Hugging Face when selected' : 'Detector unavailable on this deployment';
       document.querySelector('.block-legend').hidden = !hosted; $('model-diagnostics').hidden = !hosted;
@@ -477,25 +476,10 @@ function hostedReport(data, run) {
       context_lengths_supported: supported, minimum_context_words: HOSTED_MINIMUM_WORDS, truncated: !complete, coverage_complete: complete},
     limitations: ['Detector accuracy has not been measured. A score is not the percentage of AI-written text.', 'The two models share training data, so their agreement is not independent evidence.', data.sentences.note]};
 }
-async function hostedDetect(run, signal) {
-  if (run.text.length > 20000) throw new Error('AI signals support at most 20,000 characters. Shorten the passage to include them.');
-  const endpoint = `${hostedDetector()}/gradio_api/call/detect`, options = {signal, credentials: 'omit', cache: 'no-store'};
-  let stream;
-  try {
-    const started = await fetch(endpoint, {...options, method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({data: [run.text]})});
-    if (!started.ok) throw new Error('Detector unavailable');
-    const response = await fetch(`${endpoint}/${encodeURIComponent((await started.json()).event_id)}`, options);
-    if (!response.ok) throw new Error('Detector unavailable');
-    stream = await response.text();
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    throw new Error('The Hugging Face detector is not responding. It may be starting; try again in a minute.');
-  }
-  const event = stream.split(/\r?\n\r?\n/).map(block => /^event: (complete|error)\r?\ndata: (.*)$/s.exec(block.trim())).find(Boolean);
-  if (event?.[1] === 'complete') return hostedReport(JSON.parse(event[2])[0], run);
-  let detail = null;
-  try { detail = JSON.parse(event[2])?.error; } catch (_) {}
-  throw new Error(typeof detail === 'string' && detail ? detail : 'The detector could not finish. The free daily GPU limit may be used up; try again later.');
+function renderHosted(result, run) {
+  if (result.request_id !== run.id) throw new Error('The detector result did not match this passage. Please analyze again.');
+  run.report.workbench = hostedReport(result, run);
+  renderWorkbench(run.report.workbench, run);
 }
 async function component(run, name, path, timeoutMs, render, extra = {}) {
   if (!isCurrent(run)) return;
@@ -503,13 +487,13 @@ async function component(run, name, path, timeoutMs, render, extra = {}) {
   const controller = new AbortController(); run.controllers[name] = controller;
   const timeout = setTimeout(() => controller.abort(), timeoutMs); run.report.component_status[name] = 'running';
   try {
-    const response = typeof path === 'function' ? null : await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: run.text, request_id: run.id, ...extra}), signal: controller.signal});
-    if (response && !response.ok) {
+    const response = await fetch(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({text: run.text, request_id: run.id, ...extra}), signal: controller.signal});
+    if (!response.ok) {
       let detail = `${name} could not complete this request.`;
       try { const error = await response.json(); if (typeof error.detail === 'string') detail = error.detail; else if (Array.isArray(error.detail)) detail = error.detail.map(item => item.msg).filter(Boolean).join(' '); } catch (_) {}
       throw new Error(detail);
     }
-    const result = response ? await response.json() : await path(run, controller.signal); if (!isCurrent(run)) return;
+    const result = await response.json(); if (!isCurrent(run)) return;
     run.report[name] = result; render(result, run); run.report.component_status[name] = 'complete';
   } catch (error) {
     if (!isCurrent(run)) return;
@@ -544,9 +528,9 @@ $('analyze').addEventListener('click', async () => {
   const modelsThenCoach = (async () => {
     if (hostedDetector() && $('include-detector').checked) {
       $('assessment-summary').textContent = 'The detector is running on Hugging Face. The first check can take up to a minute.';
-      await component(run, 'workbench', hostedDetect, 90000, renderWorkbench);
+      await component(run, 'workbench', '/api/workbench/analyze', 90000, renderHosted, {external_consent: true});
     } else if (renderDeployment()) {
-      const hosted = Boolean(hostedDetector());
+      const hosted = hostedDetector();
       run.report.component_status.workbench = hosted ? 'skipped' : 'unavailable';
       $('detector-status').textContent = hosted ? 'Not selected' : 'Unavailable'; $('assessment-label').textContent = 'No detector assessment';
       $('assessment-summary').textContent = hosted ? 'Turn on “Check AI signals” above and check your writing again to see model signals.' : 'Detector models are not installed on this deployment. Source matches and writing feedback do not establish authorship.';

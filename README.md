@@ -3,7 +3,7 @@
 This package runs independently of your laptop. It serves the website and
 source matching against twelve licensed public reference abstracts. This small CPU
 service does not run the detector or the local writing model. When a visitor turns on
-**Check AI signals**, their browser sends the passage directly to the
+**Check AI signals**, this server sends the passage to the model API in the
 [TuringTint Hugging Face Space](https://huggingface.co/spaces/KeeKeee/turingtint).
 Its signals are experimental and their accuracy is unmeasured; source overlap does
 not establish plagiarism. An optional Groq writing coach requires a separate free account and
@@ -29,8 +29,7 @@ each visitor's explicit choice to send their passage to Groq.
 5. Wait for the service to become **Live**, then open its assigned
    `https://...onrender.com` URL. The exact subdomain is assigned by Render.
    Open `/api/health` on the same hostname to check the JSON health response.
-6. Load a sample passage and run a source check. Then turn on **Check AI signals**
-   and check again to see the model assessment. Neither step needs an API key.
+6. Load a sample passage and run a source check. This step needs no API key.
 
 The build command is `pip install --no-cache-dir -r requirements.txt`; the start
 command is `python -m turingtint.render_server`. The entrypoint uses Render's
@@ -63,11 +62,14 @@ Stay on the free plan; this package provisions no paid model service.
 
 ## Hugging Face detector
 
-`HOSTED_DETECTOR` in `turingtint/app.py` sets the Space address. The same value is
-added to the page's content-security policy, so changing it needs a redeploy. Each
-visitor uses their own free daily GPU allowance. The Space can sleep when unused, so
-the first check can take longer. If the Space is unavailable, source checks and Groq
-coaching continue. The Space source is on the `huggingface-space` branch.
+In the Render service's **Environment** settings, add `HF_TOKEN` as a secret value and
+redeploy. Use a **Read** token from https://huggingface.co/settings/tokens. Without it,
+the **Check AI signals** option stays hidden.
+
+`SPACE_API` in `turingtint/render_detector.py` sets the API address. All visitors share
+the daily GPU allowance of the token's account. If the allowance is used up or the Space
+is unavailable, source checks and Groq coaching continue. The Space source is on the
+`huggingface-space` branch.
 
 ## Hosting limits and data
 

@@ -62,11 +62,6 @@ def public_hostname() -> str | None:
     return hostname
 
 
-# The visitor's browser calls this Space directly, so each visitor uses their own
-# free GPU quota and this server never forwards a passage.
-HOSTED_DETECTOR = "https://keekeee-turingtint.hf.space"
-
-
 class AnalyzeInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
@@ -86,6 +81,10 @@ class AnalyzeInput(BaseModel):
         return value
 
 
+class WorkbenchInput(AnalyzeInput):
+    external_consent: bool = False
+
+
 class CoachInput(AnalyzeInput):
     provider: Literal["local", "openai", "groq", "none"] = "local"
     external_consent: bool = False
@@ -94,10 +93,8 @@ class CoachInput(AnalyzeInput):
 class LocalRequestMiddleware:
     """Reject cross-origin browser calls and oversize bodies before parsing."""
 
-    def __init__(self, app, connect_src: str = "'self'"):
+    def __init__(self, app):
         self.app = app
-        self.policy = ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
-                       f"connect-src {connect_src}; object-src 'none'; frame-ancestors 'none'; base-uri 'self'").encode()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -150,7 +147,7 @@ class LocalRequestMiddleware:
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),
                     (b"cache-control", b"no-store"),
-                    (b"content-security-policy", self.policy),
+                    (b"content-security-policy", b"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'"),
                 ]
             await send(message)
 
@@ -170,13 +167,15 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
     workbench = None if render_profile else workbench_detector if workbench_detector is not None else WorkbenchDetector(research_detector=research)
     if render_profile:
         from .render_coaching import GroqWritingCoach
+        from .render_detector import DetectorUnavailable, HostedDetector
+        hosted_detector = HostedDetector()
         coach = writing_coach if writing_coach is not None else GroqWritingCoach()
     else:
         coach = writing_coach if writing_coach is not None else WritingCoach()
-    detector_disabled = "This server does not run the detector. The website calls the separate Hugging Face detector when a visitor selects it."
+    detector_disabled = "This server does not run a detector itself. AI signals come from the TuringTint model API on Hugging Face when a visitor selects them."
     activity = ModelActivity(GPU_LOCK.locked)
     public_host = public_hostname()
-    app.add_middleware(LocalRequestMiddleware, connect_src=f"'self' {HOSTED_DETECTOR}" if render_profile else "'self'")
+    app.add_middleware(LocalRequestMiddleware)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "[::1]", "testserver"] + ([public_host] if public_host else []))
 
     @app.exception_handler(RequestValidationError)
@@ -202,16 +201,20 @@ def create_app(corpus_path: str | Path | None = None, web_path: str | Path | Non
 
     @app.get("/api/workbench/status")
     def workbench_status():
-        return {"detector": {"available": not render_profile and (ROOT / ".cache/detector-models/mage/manifest.json").is_file()
+        return {"detector": {"available": hosted_detector.available if render_profile else (ROOT / ".cache/detector-models/mage/manifest.json").is_file()
                                          and (ROOT / "outputs/experiments/tfidf-v1/baseline.joblib").is_file(),
-                             "validated": False, "reason": detector_disabled if render_profile else AUTHORSHIP["reason"],
-                             "hosted_url": HOSTED_DETECTOR if render_profile else None}, "coaching": coach.status(),
+                             "validated": False, "reason": detector_disabled if render_profile else AUTHORSHIP["reason"]}, "coaching": coach.status(),
                 "deployment": {"remote_access": public_host is not None or render_profile, "profile": "render" if render_profile else "local"}}
 
     @app.post("/api/workbench/analyze")
-    def workbench_analyze(payload: AnalyzeInput):
+    def workbench_analyze(payload: WorkbenchInput):
         if render_profile:
-            raise HTTPException(status_code=503, detail=detector_disabled)
+            if not payload.external_consent:
+                raise HTTPException(status_code=400, detail="AI signals require explicit consent to send the passage to Hugging Face.")
+            try:
+                return {**hosted_detector.detect(payload.text), "request_id": payload.request_id or str(uuid.uuid4())}
+            except DetectorUnavailable as error:
+                raise HTTPException(status_code=503, detail=str(error)) from None
         try:
             with activity.claim("detector"):
                 result = workbench.analyze(payload.text)
